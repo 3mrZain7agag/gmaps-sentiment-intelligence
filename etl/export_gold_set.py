@@ -9,6 +9,12 @@ Usage:
     python export_gold_set.py                    # export up to 200 reviews -> data/gold_set.csv
     python export_gold_set.py --n 150 --seed 7 --out data/gold_set_v2.csv
 
+Second batch (reviews that are not in core.gold_set yet; needs the owner role because da_reader cannot read
+core.gold_set). New gold_ids continue after the existing ones so nothing is overwritten on load:
+    python export_gold_set.py --only-unlabeled --start-id 177 --hide-rating --n 500 --out data/gold_set_v3.csv
+(--hide-rating drops the star column from the sheet so the labelers judge the TEXT only; the first batch
+ showed the stars, which makes a star-based baseline look better than it is.)
+
 Env (.env, never commit it) - same variables the rest of the repo uses:
     POSTGRES_HOST, POSTGRES_PORT, POSTGRES_DB, POSTGRES_USER, POSTGRES_PASSWORD
     (Supabase Session pooler details; a read-only role such as da_reader is enough.
@@ -51,6 +57,12 @@ LABEL_COLUMNS = ["sentiment_label", "complaint_topic", "labeled_by", "notes"]
 # sentiment_label values: positive / neutral / negative / unclear
 
 
+# Added by --only-unlabeled: skip reviews that already have a label in core.gold_set.
+UNLABELED_FILTER = """
+  AND NOT EXISTS (SELECT 1 FROM core.gold_set g WHERE g.review_id = r.review_id)
+"""
+
+
 def bucket(lang):
     lang = (lang or "").lower()
     if lang.startswith("ar"):
@@ -85,6 +97,12 @@ def main():
     ap.add_argument("--seed", type=int, default=42)
     ap.add_argument("--out", default="data/gold_set.csv")  # data/ is git-ignored
     ap.add_argument("--inspect", action="store_true")
+    ap.add_argument("--only-unlabeled", action="store_true",
+                    help="only reviews that are not in core.gold_set yet (owner role required)")
+    ap.add_argument("--hide-rating", action="store_true",
+                    help="do not write the rating column to the CSV (blind labeling)")
+    ap.add_argument("--start-id", type=int, default=1,
+                    help="first gold_id number (G001 = 1). Use 177 for the second batch so G001-G176 are never overwritten")
     args = ap.parse_args()
 
     load_dotenv()
@@ -116,7 +134,7 @@ def main():
                 print(f"  {col:<25} {typ}")
         return
 
-    cur.execute(QUERY)
+    cur.execute(QUERY + (UNLABELED_FILTER if args.only_unlabeled else ""))
     cols = [d[0] for d in cur.description]
     rows = [dict(zip(cols, rec)) for rec in cur.fetchall()]
     conn.close()
@@ -134,12 +152,14 @@ def main():
         print(f"NOTE: fewer than {args.n} reviews with text exist, exported all of them.")
 
     os.makedirs(os.path.dirname(args.out) or ".", exist_ok=True)
+    if args.hide_rating:
+        cols = [c for c in cols if c != "rating"]
     fieldnames = ["gold_id"] + cols + LABEL_COLUMNS
     with open(args.out, "w", newline="", encoding="utf-8-sig") as f:
         w = csv.DictWriter(f, fieldnames=fieldnames)
         w.writeheader()
         for i, r in enumerate(sample, 1):
-            row = {"gold_id": f"G{i:03d}", **r}
+            row = {"gold_id": f"G{args.start_id + i - 1:03d}", **{k: v for k, v in r.items() if k in cols}}
             for c in LABEL_COLUMNS:
                 row[c] = ""
             w.writerow(row)
