@@ -1,4 +1,4 @@
-# Shared Database: Progress (Nov 25-26) and How to Use It
+# Shared Database: Progress (Nov 25 - Dec 6) and How to Use It
 
 Project: **Google Maps Places & Sentiment Intelligence** (Cairo cafés and restaurants)
 Owner: Hagag Amr (DE / team leader)
@@ -16,16 +16,30 @@ Owner: Hagag Amr (DE / team leader)
 - RapidAPI (Local Business Data) tested. Credits are charged **per returned result**, not per call.
 
 ### Nov 26
-- Review sample selected: **40 places, 8 per area**, spread over different H3 cells (`raw.review_sample_plan`).
+- First review sample: **40 places, 8 per area**, spread over different H3 cells (`raw.review_sample_plan`).
 - Places matched on Google by name + coordinates (matches farther than 300 m rejected, closed places skipped).
-- Reviews pulled (newest first, up to 10 per place) and loaded:
-  - **391 reviews** in total, **176 with text** (the other 212 are star-rating only).
-  - Text is the **original** text (Arabic, English, ...). Google's English translation is kept separately in `review_text_en`.
-  - Reviewer identity (name, profile link, id) is **not stored**.
-- Reviews flattened and loaded into `core.reviews_fact`.
+- Newest reviews pulled (up to 10 per place) and loaded into `core.reviews_fact`. Reviewer identity (name, profile link, id) is **not stored**. The text is the original text (Arabic, English, ...); Google's English translation is kept in `review_text_en`.
 
-### Schema change (additive, nothing removed)
-`core.reviews_fact` got two nullable columns: `api_review_id` (unique, used to avoid duplicates) and `review_text_en`.
+### Nov 30 - Dec 1: OSM cleaning (`sql/15`)
+- Duplicate places are **flagged, not deleted**: `places_dim.duplicate_of` points to the canonical place.
+- Missing names were recovered from alternative OSM tags; places that still have no name are flagged `name_missing`.
+- After cleaning: **486 places, 477 active** (`duplicate_of IS NULL`), 34 `name_missing`, 98 occupied H3 cells.
+- `core.dim_h3_cells.place_count` and `density` (D) are filled for active places only.
+- `core.latest_places_v` now returns active places only, with a `display_name` fallback.
+
+### Dec 3 - 6: more reviews and the key pool
+- Extra reviews pulled for places in H3 cells that had none (`ingestion/rapidapi_reviews_extra.py`, sort `newest`), using a pool of RapidAPI keys tracked by **label only** in `raw.api_key_usage`.
+- `core.reviews_fact` now holds **647 reviews: 611 unbiased and 36 tagged `lowest_ranking`**.
+- The `lowest_ranking` pull was a small pilot. It is biased to 1-star reviews, so it was stopped and those rows are tagged in the new column `core.reviews_fact.pull_sort` (`NULL` = unbiased).
+- **Decision (Dec 6): no more API pulls for now.** The data is frozen so the DS and DA can work on a stable base.
+
+### Schema changes (all additive, nothing removed)
+| Table | Added |
+|---|---|
+| `core.reviews_fact` | `api_review_id` (unique, avoids duplicates), `review_text_en`, `pull_sort` |
+| `core.places_dim` | `duplicate_of`, `name_missing` |
+| `raw.*` | `review_extra_plan`, `api_key_usage` (DE only) |
+| `core.gold_set` | gold labels with a `version` column (see section 4) |
 
 ---
 
@@ -34,16 +48,17 @@ Owner: Hagag Amr (DE / team leader)
 | Object | What it holds |
 |---|---|
 | `core.dim_areas` | The 5 areas (`area_id`, `area_code`, `name_en`, `name_ar`, `bbox`) |
-| `core.places_dim` | One row per place: name, category, `lat`/`lon`, `geom`, `area_id`, `h3_index`, `rapidapi_id` |
-| `core.dim_h3_cells` | One row per H3 cell with the metrics columns (density, demand, CSI, MOS, cluster) |
-| `core.reviews_fact` | One row per review (see columns below) |
+| `core.places_dim` | One row per place: name, category, `lat`/`lon`, `geom`, `area_id`, `h3_index`, `rapidapi_id`, `duplicate_of`, `name_missing` |
+| `core.dim_h3_cells` | One row per H3 cell with the metrics columns (`place_count`, `density`, `demand_score`, `csi`, `mos`, `mos_0_100`, `cluster_label`) |
+| `core.reviews_fact` | One row per review (all pulls, including the tagged biased ones) |
+| `core.v_reviews_unbiased` | **DA entry point.** Unbiased reviews of active places, with area, category and H3 cell already joined (`sql/21`) |
+| `core.latest_places_v` | Active places with their latest rating and review count |
 | `core.fact_place_snapshots` | Rating and review count per place per snapshot date |
-| `staging.v_reviews_flat` | Read-only view: reviews flattened from the raw API JSON, de-duplicated |
-| `raw.*` | Untouched source data (OSM and API responses). Data engineering only |
+| `staging.v_reviews_for_model` | **DS entry point.** Review text only (no stars, no labels), all reviews |
+| `staging.v_reviews_flat` | Reviews flattened from the raw API JSON, de-duplicated |
+| `raw.*` | Untouched source data. Data engineering only |
 
-Key columns in `core.reviews_fact`: `review_id`, `place_id`, `review_date`, `rating`, `review_text`, `language`, `review_text_en`, `sentiment_label`, `sentiment_score`, `topic`, `is_gold`, `gold_label`, `api_review_id`.
-
-Join path: `reviews_fact.place_id` → `places_dim.place_id` → `places_dim.area_id` → `dim_areas.area_id` (and `places_dim.h3_index` → `dim_h3_cells.h3_index`).
+Join path if you need the tables directly: `reviews_fact.place_id` → `places_dim.place_id` → `places_dim.area_id` → `dim_areas.area_id` (and `places_dim.h3_index` → `dim_h3_cells.h3_index`).
 
 ---
 
@@ -86,9 +101,11 @@ Any SQL client (DBeaver, pgAdmin, Supabase SQL editor with your role) or Power B
 
 | Role | Can do |
 |---|---|
-| `da_reader` | Read `core.*` and `staging.v_reviews_flat`. Read-only |
-| `ds_user` | Read the same objects, and **update only** `sentiment_label`, `sentiment_score`, `topic` in `core.reviews_fact` |
-| Team leader | Owns the pipeline, the schema and the raw layer. Loads Gold Set labels (`is_gold`, `gold_label`) |
+| `da_reader` | Read `core.*` (including `v_reviews_unbiased`) and `staging.v_reviews_flat`. Read-only |
+| `ds_user` | Read the same objects plus `staging.v_reviews_for_model`, and **writes analysis results only**: `sentiment_label`, `sentiment_score`, `topic` in `core.reviews_fact`, and the metric and cluster columns of `core.dim_h3_cells` |
+| Team leader | Owns the pipeline, the schema and the raw layer. Loads the Gold Set labels |
+
+**Gold Set.** Labels are kept out of `reviews_fact` and out of reach of the team while the model is built. The DS evaluates through `core.v_gold_eval` (first batch only). A second, blind batch is kept locked until the final evaluation, so the model is never tuned on it.
 
 Any change to formulas or to the schema is discussed with the team before it is applied.
 
@@ -96,27 +113,34 @@ Any change to formulas or to the schema is discussed with the team before it is 
 
 ## 5. Example queries
 
-Reviews with text per area and language:
+**DA: reviews with text per area and language** (unbiased reviews, active places):
 
 ```sql
-SELECT a.name_en AS area, r.language, count(*) AS reviews
-FROM core.reviews_fact r
-JOIN core.places_dim  p USING (place_id)
-JOIN core.dim_areas   a ON a.area_id = p.area_id
-WHERE r.review_text IS NOT NULL
+SELECT area, language, count(*) AS reviews
+FROM core.v_reviews_unbiased
+WHERE has_text
 GROUP BY 1, 2
 ORDER BY 1, 3 DESC;
 ```
 
-Reviews waiting for sentiment (DS):
+**DA: review count and average rating per H3 cell** (input for CSI and demand):
 
 ```sql
-SELECT review_id, language, review_text
-FROM core.reviews_fact
-WHERE review_text IS NOT NULL AND sentiment_label IS NULL;
+SELECT h3_index, count(*) AS reviews, round(avg(rating), 2) AS avg_rating
+FROM core.v_reviews_unbiased
+GROUP BY 1;
 ```
 
-Writing model output (DS), one review at a time or in batches:
+**DS: reviews waiting for sentiment** (all reviews, including the tagged ones, are labelled):
+
+```sql
+SELECT m.review_id, m.language, m.review_text, m.review_text_en
+FROM staging.v_reviews_for_model m
+JOIN core.reviews_fact r ON r.review_id = m.review_id
+WHERE r.sentiment_label IS NULL;
+```
+
+**DS: writing model output**, one review at a time or in batches:
 
 ```sql
 UPDATE core.reviews_fact
@@ -124,17 +148,18 @@ SET sentiment_label = 'negative', sentiment_score = -0.82, topic = 'wait_time'
 WHERE review_id = 123;
 ```
 
-Allowed `sentiment_label` values: `positive`, `neutral`, `negative`. Topic names are agreed in the first NLP meeting.
+Allowed `sentiment_label` values: `positive`, `neutral`, `negative`. Topic names are agreed in the NLP meeting.
 
 ---
 
 ## 6. Things to know before analysing
 
-- **Only 176 of 391 reviews have text.** Rating-only reviews still count for average rating (CSI) and for activity, but not for sentiment.
-- **Sample, not the whole market:** 40 places out of 486. Most H3 cells have no sampled reviews, so results are indicators, not absolute truth.
-- **Language detection is Google's.** Reviews labelled `en` may include Arabic written in Latin letters (Franco); the Gold Set must check this.
-- **Demand needs care:** the sample holds at most the 10 newest reviews per place, so "reviews in the last 90 days" is almost always 10. A review-velocity measure (days between the newest and the 10th newest review) is proposed and will be discussed with the team.
-- **OpenStreetMap coverage in Egypt can be incomplete**, so competition may be under-counted.
+- **Use `core.v_reviews_unbiased` for CSI and demand.** The 36 `lowest_ranking` reviews are biased to low stars and would pull every score down. Do not query `reviews_fact` directly for metrics unless you add `pull_sort IS NULL` and `duplicate_of IS NULL` yourself.
+- **Sample, not the whole market.** Reviews come from a sample of places because of the free API quota. Results are indicators, not absolute truth. Live counts (reviews, reviews with text, places and H3 cells with reviews) are in the check query inside `sql/21_v_reviews_unbiased.sql`.
+- **Rating-only reviews** (no text) still count for the average rating (CSI) and for activity, but not for sentiment.
+- **Demand needs care.** Each place holds at most its 10 newest reviews, so "reviews in the last 90 days" is almost always close to 10. A review-velocity measure (days between the newest and the 10th newest review) is proposed and must be agreed before the DA computes S_demand.
+- **Language detection is Google's.** Reviews labelled `en` may include Arabic written in Latin letters (Franco). The Gold Set checks this.
+- **Competition may be under-counted:** OpenStreetMap coverage in Egypt can be incomplete. 34 places have no name and cannot be searched on Google.
 - **Attribution:** the dashboard and the final slides must credit "© OpenStreetMap contributors".
 - Reviewer names and profiles are not stored and must not be added.
 
@@ -142,7 +167,8 @@ Allowed `sentiment_label` values: `positive`, `neutral`, `negative`. Topic names
 
 ## 7. Next steps
 
-1. DS: first sentiment experiments on the 176 text reviews.
-2. Team meeting: Gold Set size, Demand formula change, topic names.
-3. After the monthly API credits reset: pull additional review pages for places with many reviews.
-4. DA: first dashboard version on top of `core.*`.
+1. **DE:** run `sql/21_v_reviews_unbiased.sql`; export the second blind Gold batch when the data is final; commit the new SQL and ingestion scripts.
+2. **DS:** sentiment on all text reviews through `staging.v_reviews_for_model`; evaluate on `core.v_gold_eval` (per-class report, confusion matrix, star-rating baseline); then topic modelling on the negative reviews.
+3. **DA:** pick the dashboard tool (Streamlit or Power BI); split the three DA areas (metrics and SQL, dashboard, quality and delivery); build the first version on `core.v_reviews_unbiased` and `core.dim_h3_cells`.
+4. **Team meeting:** S_demand definition (velocity vs 90-day count), the CSI weights, topic names.
+5. **Later (Level 2):** weekly refresh with Airflow, using the key pool; more API credits are reserved for it.
