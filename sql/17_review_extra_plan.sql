@@ -1,4 +1,5 @@
--- Extra review pull (Dec 2026) for a second, negative/neutral-heavy Gold Set.
+-- Extra review pulls (Dec 2026): coverage of places in H3 cells that had no reviews, plus a small
+-- 'lowest_ranking' pilot (stopped on 2026-12-04; its 36 reviews are tagged pull_sort = 'lowest_ranking').
 -- One row per (place, sort order) that was already pulled, so a re-run never spends credits twice.
 -- Run as the DE/owner role on Supabase. raw.* stays locked for da_reader / ds_user.
 CREATE TABLE IF NOT EXISTS raw.review_extra_plan (

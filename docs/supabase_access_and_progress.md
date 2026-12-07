@@ -1,4 +1,4 @@
-# Shared Database: Progress (Nov 25 - Dec 6) and How to Use It
+# Shared Database: Progress (Nov 25 - Dec 7) and How to Use It
 
 Project: **Google Maps Places & Sentiment Intelligence** (Cairo cafés and restaurants)
 Owner: Hagag Amr (DE / team leader)
@@ -32,6 +32,7 @@ Owner: Hagag Amr (DE / team leader)
 - `core.reviews_fact` now holds **647 reviews: 611 unbiased and 36 tagged `lowest_ranking`**.
 - The `lowest_ranking` pull was a small pilot. It is biased to 1-star reviews, so it was stopped and those rows are tagged in the new column `core.reviews_fact.pull_sort` (`NULL` = unbiased).
 - **Decision (Dec 6): no more API pulls for now.** The data is frozen so the DS and DA can work on a stable base.
+- **Dec 7:** `core.v_reviews_unbiased` (`sql/21`) created for the DA, and `ds_user` write access narrowed to the analysis columns (`sql/22`).
 
 ### Schema changes (all additive, nothing removed)
 | Table | Added |
@@ -102,7 +103,7 @@ Any SQL client (DBeaver, pgAdmin, Supabase SQL editor with your role) or Power B
 | Role | Can do |
 |---|---|
 | `da_reader` | Read `core.*` (including `v_reviews_unbiased`) and `staging.v_reviews_flat`. Read-only |
-| `ds_user` | Read the same objects plus `staging.v_reviews_for_model`, and **writes analysis results only**: `sentiment_label`, `sentiment_score`, `topic` in `core.reviews_fact`, and the metric and cluster columns of `core.dim_h3_cells` |
+| `ds_user` | Read the same objects plus `staging.v_reviews_for_model`, and **can update only these columns** (`sql/22_ds_user_column_grants.sql`): `sentiment_label`, `sentiment_score`, `topic` in `core.reviews_fact`, and `demand_score`, `csi`, `mos`, `mos_0_100`, `cluster_label` in `core.dim_h3_cells` |
 | Team leader | Owns the pipeline, the schema and the raw layer. Loads the Gold Set labels |
 
 **Gold Set.** Labels are kept out of `reviews_fact` and out of reach of the team while the model is built. The DS evaluates through `core.v_gold_eval` (first batch only). A second, blind batch is kept locked until the final evaluation, so the model is never tuned on it.
@@ -155,7 +156,7 @@ Allowed `sentiment_label` values: `positive`, `neutral`, `negative`. Topic names
 ## 6. Things to know before analysing
 
 - **Use `core.v_reviews_unbiased` for CSI and demand.** The 36 `lowest_ranking` reviews are biased to low stars and would pull every score down. Do not query `reviews_fact` directly for metrics unless you add `pull_sort IS NULL` and `duplicate_of IS NULL` yourself.
-- **Sample, not the whole market.** Reviews come from a sample of places because of the free API quota. Results are indicators, not absolute truth. Live counts (reviews, reviews with text, places and H3 cells with reviews) are in the check query inside `sql/21_v_reviews_unbiased.sql`.
+- **Sample, not the whole market.** Reviews come from a sample of places because of the free API quota. Results are indicators, not absolute truth. On Dec 7 the unbiased data was **611 reviews (269 with text) from 62 places in 60 H3 cells**; re-run the check query inside `sql/21_v_reviews_unbiased.sql` for live counts.
 - **Rating-only reviews** (no text) still count for the average rating (CSI) and for activity, but not for sentiment.
 - **Demand needs care.** Each place holds at most its 10 newest reviews, so "reviews in the last 90 days" is almost always close to 10. A review-velocity measure (days between the newest and the 10th newest review) is proposed and must be agreed before the DA computes S_demand.
 - **Language detection is Google's.** Reviews labelled `en` may include Arabic written in Latin letters (Franco). The Gold Set checks this.
