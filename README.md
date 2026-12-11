@@ -101,6 +101,7 @@ Schemas: `raw` (payloads exactly as fetched, DE only), `staging` (e.g. `v_review
 - **API quota:** reviews come from a sample because of free-tier limits, so results are an indicator, not an absolute truth.
 - **OpenStreetMap gaps:** some cafés may not be registered, so competition may be underestimated.
 - **Dialects:** models can make mistakes on dialect and Franco-Arabic text, so we measure accuracy and report it.
+- **Language tags:** the `language` field comes from Google and is not always correct (about 5% of reviews with text carry a tag other than `ar` or `en`). We kept the tags as delivered, except one confirmed fix (G025 set to `ar`). Reviews in other languages are labelled `unclear` in the gold set, so model accuracy is reported for Arabic and English only.
 - **Metric limits:** MOS does not measure population or foot traffic, and unmet demand is not visible in reviews.
 - **Time:** 4 weeks, so the focus is on Level 1 first.
 - **Legal:** API terms of use and review privacy are noted in the plan and become a priority if the project turns into a commercial product.
