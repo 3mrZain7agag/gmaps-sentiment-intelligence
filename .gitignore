@@ -10,3 +10,6 @@ __pycache__/
 
 airflow/.env
 airflow/logs/
+
+backups/
+*.dump
