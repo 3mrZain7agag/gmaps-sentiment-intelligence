@@ -1,0 +1,5 @@
+# Extra packages on top of the Airflow image.
+# Keep in sync with the repo's own requirements.txt for the ingestion scripts
+# (do NOT add apache-airflow itself here; the image pins it).
+requests
+python-dotenv
